@@ -22,97 +22,215 @@
 
 #if !defined(LANDSCAPE)
 
-/// Normalized height of the mesh height source at uv.
-float MeshParallaxHeight(float2 uv, float mip, Texture2D<float4> tex, SamplerState texSampler, uint channel, DisplacementParams params, bool applyMeshTV, StochasticOffsets meshOffset)
+// -----------------------------------------------------------------------------
+// Eelta fork parallax compatibility fix (2026-12-30)
+// -----------------------------------------------------------------------------
+// CS 2.1.x replaced the original mesh POM in this file with a height-pyramid
+// ray tracer.  On unrelated third-party meshes with curved/smooth normals and
+// non-square parallax height maps (e.g. TomatoRim PBR landscape rock meshes)
+// that tracer shifts UVs far enough to produce glass-like UV stretching.
+// The same meshes render correctly with CS 2.0.8's POM march, so the mesh
+// view-ray march and mesh soft shadow are restored to that algorithm here.
+// The landscape path (below, #else) and the height-pyramid resources used by
+// TruePBR / terrain features are intentionally left unchanged.
+// -----------------------------------------------------------------------------
+
+inline uint EM_LegacyShadowTapCount(float quality)
 {
-	float h;
-#	if defined(EM_PARALLAX_CUSTOM_HEIGHT)
-	h = EMParallaxCustomHeight(uv, mip);
-#	else
-#		if defined(TERRAIN_VARIATION)
-	[branch] if (applyMeshTV)
-		h = StochasticHeightChannel(tex, texSampler, uv, mip, channel, meshOffset);
-	else
-#		endif
-		h = tex.SampleLevel(texSampler, uv, mip)[channel];
-#	endif
-	return AdjustDisplacementNormalized(h, params);
+	uint taps = 1;
+	if (quality > 0.25)
+		taps++;
+	if (quality > 0.5)
+		taps++;
+	if (quality > 0.75)
+		taps++;
+	return taps;
 }
 
-/// Normalized (min, max) of the mesh height source over the level-`level` cell at uv.
-float2 MeshParallaxHeightBounds(float2 uv, uint level, uint slice, bool stochastic, DisplacementParams params, StochasticOffsets meshOffset)
-{
-	float2 raw = stochastic ? PyramidBoundsStochastic(slice, level, uv, meshOffset) : PyramidBounds(slice, level, uv);
-#	if defined(EM_PARALLAX_CUSTOM_HEIGHT)
-	raw = EMParallaxCustomHeightBounds(uv, raw);
-#	endif
-	const float a = AdjustDisplacementNormalized(raw.x, params);
-	const float b = AdjustDisplacementNormalized(raw.y, params);
-	return float2(min(a, b), max(a, b));
-}
-
-#	define EM_TRACE_SUFFIX Mesh
-#	define EM_TRACE_PARAMS , uint slice, bool stochastic, float mip, Texture2D<float4> tex, SamplerState texSampler, uint channel, DisplacementParams params, bool applyMeshTV, StochasticOffsets meshOffset
-#	define EM_TRACE_BOUNDS(UV, LEVEL) MeshParallaxHeightBounds(UV, LEVEL, slice, stochastic, params, meshOffset)
-#	define EM_TRACE_HEIGHT(UV) MeshParallaxHeight(UV, mip, tex, texSampler, channel, params, applyMeshTV, meshOffset)
-#	include "ExtendedMaterials/ExtendedMaterialsHeightTrace.hlsli"
-
-inline bool MeshParallaxIsStochastic(bool applyMeshTV)
-{
-#	if defined(TERRAIN_VARIATION)
-	return applyMeshTV;
-#	else
-	return false;
-#	endif
-}
-
-/// Parallax-displaced UV of a mesh. heightSource is HeightSourceMeshParallax or
-/// HeightSourceMeshEnvMask, the source whose pyramid matches tex and channel.
+/// Parallax-displaced UV of a mesh, using the original CS 2.0.8 POM march.
 float2 GetParallaxCoords(float distance, float2 coords, float mipLevel, float3 viewDir, float3x3 tbn, float noise, Texture2D<float4> tex, SamplerState texSampler, uint channel, uint heightSource, DisplacementParams params, bool applyMeshTV, StochasticOffsets meshOffset, out float2 surfaceHeight)
 {
 	surfaceHeight = float2(0.5, 0.0);
-	const float maxHeight = 0.1 * params.HeightScale;
-	// One return: fxc reports an early return under [branch] here as an uninitialized variable (X4000).
-	float2 result = coords;
+
+	float3 viewDirTS = normalize(mul(tbn, viewDir));
+	viewDirTS.xy /= viewDirTS.z * 0.7 + 0.3 + params.FlattenAmount;
+
+	const float scale = params.HeightScale;
+	const float maxHeight = 0.1 * scale;
+	const float minHeight = maxHeight * 0.5;
+
+	float2 resultCoords = coords;
 	[branch] if (maxHeight > 1e-5)
 	{
-		float3 viewDirTS = normalize(mul(tbn, viewDir));
-		viewDirTS.xy /= viewDirTS.z * 0.7 + 0.3 + params.FlattenAmount;
-		const float2 start = coords + viewDirTS.xy * (0.5 * maxHeight);
-		const float2 delta = -viewDirTS.xy * maxHeight;
+		const float maxSteps = 16.0;
+		uint numSteps = uint(maxSteps + 0.5);
+		numSteps = clamp(numSteps, 4u, max(4u, uint(scale * maxSteps)));
+		numSteps = (numSteps + 2u) & ~3u;
 
-		const uint slice = HeightPyramidSlice(heightSource);
-		const bool stochastic = MeshParallaxIsStochastic(applyMeshTV);
-		bool hit;
-		const float s = TraceParallaxMarchMesh(start, delta, PyramidMinLevel(slice, mipLevel), PyramidTexelsPerUV(slice, mipLevel), hit,
-			slice, stochastic, mipLevel, tex, texSampler, channel, params, applyMeshTV, meshOffset);
+		float stepSize = rcp((float)numSteps);
+		float2 offsetPerStep = viewDirTS.xy * maxHeight * stepSize;
+		float2 prevOffset = viewDirTS.xy * minHeight + coords;
 
-		surfaceHeight = float2(saturate(1.0 - s), hit ? smoothstep(0.0, 0.01, params.HeightScale) : 0.0);
-		result = start + delta * s;
+		float prevBound = 1.0;
+		float prevHeight = 1.0;
+		float2 pt1 = 0;
+		float2 pt2 = 0;
+
+		uint numStepsTemp = numSteps;
+		bool contactRefinement = false;
+
+		[loop] while (numSteps > 0)
+		{
+			float4 currentOffset[2];
+			currentOffset[0] = prevOffset.xyxy - float4(1, 1, 2, 2) * offsetPerStep.xyxy;
+			currentOffset[1] = prevOffset.xyxy - float4(3, 3, 4, 4) * offsetPerStep.xyxy;
+			float4 currentBound = prevBound.xxxx - float4(1, 2, 3, 4) * stepSize;
+
+			float4 currHeight;
+#	if defined(EM_PARALLAX_CUSTOM_HEIGHT)
+			// The includer defines EM_PARALLAX_CUSTOM_HEIGHT and EMParallaxCustomHeight(uv, mip).
+			currHeight.x = EMParallaxCustomHeight(currentOffset[0].xy, mipLevel);
+			currHeight.y = EMParallaxCustomHeight(currentOffset[0].zw, mipLevel);
+			currHeight.z = EMParallaxCustomHeight(currentOffset[1].xy, mipLevel);
+			currHeight.w = EMParallaxCustomHeight(currentOffset[1].zw, mipLevel);
+#	else
+#		if defined(TERRAIN_VARIATION)
+			[branch] if (applyMeshTV)
+			{
+				currHeight.x = StochasticHeightChannel(tex, texSampler, currentOffset[0].xy, mipLevel, channel, meshOffset);
+				currHeight.y = StochasticHeightChannel(tex, texSampler, currentOffset[0].zw, mipLevel, channel, meshOffset);
+				currHeight.z = StochasticHeightChannel(tex, texSampler, currentOffset[1].xy, mipLevel, channel, meshOffset);
+				currHeight.w = StochasticHeightChannel(tex, texSampler, currentOffset[1].zw, mipLevel, channel, meshOffset);
+			}
+			else
+#		endif
+			{
+				currHeight.x = tex.SampleLevel(texSampler, currentOffset[0].xy, mipLevel)[channel];
+				currHeight.y = tex.SampleLevel(texSampler, currentOffset[0].zw, mipLevel)[channel];
+				currHeight.z = tex.SampleLevel(texSampler, currentOffset[1].xy, mipLevel)[channel];
+				currHeight.w = tex.SampleLevel(texSampler, currentOffset[1].zw, mipLevel)[channel];
+			}
+#	endif
+			currHeight = AdjustDisplacementNormalized(currHeight, params);
+
+			bool4 testResult = currHeight >= currentBound;
+			[branch] if (any(testResult))
+			{
+				float2 outOffset = 0;
+				[flatten] if (testResult.w)
+				{
+					outOffset = currentOffset[1].xy;
+					pt1 = float2(currentBound.w, currHeight.w);
+					pt2 = float2(currentBound.z, currHeight.z);
+				}
+				[flatten] if (testResult.z)
+				{
+					outOffset = currentOffset[0].zw;
+					pt1 = float2(currentBound.z, currHeight.z);
+					pt2 = float2(currentBound.y, currHeight.y);
+				}
+				[flatten] if (testResult.y)
+				{
+					outOffset = currentOffset[0].xy;
+					pt1 = float2(currentBound.y, currHeight.y);
+					pt2 = float2(currentBound.x, currHeight.x);
+				}
+				[flatten] if (testResult.x)
+				{
+					outOffset = prevOffset;
+					pt1 = float2(currentBound.x, currHeight.x);
+					pt2 = float2(prevBound, prevHeight);
+				}
+				if (contactRefinement)
+				{
+					break;
+				}
+				else
+				{
+					contactRefinement = true;
+					prevOffset = outOffset;
+					prevBound = pt2.x;
+					prevHeight = pt2.y;
+					numSteps = numStepsTemp;
+					stepSize /= (float)numSteps;
+					offsetPerStep /= (float)numSteps;
+					continue;
+				}
+			}
+
+			prevOffset = currentOffset[1].zw;
+			prevBound = currentBound.w;
+			prevHeight = currHeight.w;
+			numSteps -= 4u;
+		}
+
+		float delta2 = pt2.x - pt2.y;
+		float delta1 = pt1.x - pt1.y;
+		float denominator = delta2 - delta1;
+
+		float parallaxAmount = 0.0;
+		[flatten] if (denominator == 0.0)
+		{
+			parallaxAmount = 0.0;
+		}
+		else
+		{
+			parallaxAmount = (pt1.x * delta2 - pt2.x * delta1) / denominator;
+		}
+
+		float offset = (1.0 - parallaxAmount) * -maxHeight + minHeight;
+		surfaceHeight = float2(saturate(parallaxAmount), contactRefinement ? smoothstep(0.0, 0.01, scale) : 0.0);
+		resultCoords = viewDirTS.xy * offset + coords;
 	}
-	return result;
+	return resultCoords;
 }
 
-// https://advances.realtimerendering.com/s2006/Tatarchuk-POM.pdf
-/// Parallax soft shadow of a mesh toward tangent-space light L, from raw height sh0 at coords
-/// (read from the same source as the march; with EM_PARALLAX_CUSTOM_HEIGHT, from the custom height).
+/// Parallax soft shadow of a mesh toward tangent-space light L, original CS 2.0.8 taps.
 float GetParallaxSoftShadowMultiplier(float2 coords, float mipLevel, float3 L, float sh0, Texture2D<float4> tex, SamplerState texSampler, uint channel, uint heightSource, float quality, float noise, DisplacementParams params, bool applyMeshTV, StochasticOffsets meshOffset)
 {
 	// One return: fxc reports an early return under [branch] here as an uninitialized variable (X4000).
 	float shadow = 1.0;
-	[branch] if (quality > 0.0 && params.HeightScale > 1e-4)
+	[branch] if (quality > 0.0)
 	{
-		const uint slice = HeightPyramidSlice(heightSource);
-		const bool stochastic = MeshParallaxIsStochastic(applyMeshTV);
-		const float h0 = AdjustDisplacementNormalized(sh0, params);
-		const float hMax = MeshParallaxHeightBounds(coords, PyramidLevels - 1, slice, stochastic, params, meshOffset).y;
-		const ParallaxShadowRay ray = MakeParallaxShadowRay(L, 0.1 * params.HeightScale, h0, hMax, rcp(PyramidTexelsPerUV(slice, mipLevel)));
-		[branch] if (ray.riseMax > 1e-4)
+		sh0 = AdjustDisplacementNormalized(sh0, params);
+		const uint tapCount = EM_LegacyShadowTapCount(quality);
+		const float shadowStrength = 2.0 * (4.0 / (float)tapCount);
+		const float2 rayDir = L.xy * 0.1 * params.HeightScale;
+		const float4 multipliers = rcp((float4(1, 2, 3, 4) + noise));
+		float4 sh = sh0.xxxx;
+#	if defined(EM_PARALLAX_CUSTOM_HEIGHT)
+		sh.x = AdjustDisplacementNormalized(EMParallaxCustomHeight(coords + rayDir * multipliers.x, mipLevel), params);
+		if (quality > 0.25)
+			sh.y = AdjustDisplacementNormalized(EMParallaxCustomHeight(coords + rayDir * multipliers.y, mipLevel), params);
+		if (quality > 0.5)
+			sh.z = AdjustDisplacementNormalized(EMParallaxCustomHeight(coords + rayDir * multipliers.z, mipLevel), params);
+		if (quality > 0.75)
+			sh.w = AdjustDisplacementNormalized(EMParallaxCustomHeight(coords + rayDir * multipliers.w, mipLevel), params);
+#	else
+#		if defined(TERRAIN_VARIATION)
+		[branch] if (applyMeshTV)
 		{
-			const float visibility = TraceParallaxShadowMesh(coords, h0, ray, PyramidMinLevel(slice, mipLevel), ParallaxShadowIterations(quality), noise,
-				slice, stochastic, mipLevel, tex, texSampler, channel, params, applyMeshTV, meshOffset);
-			shadow = ParallaxShadowFinish(visibility);
+			sh.x = AdjustDisplacementNormalized(StochasticHeightChannel(tex, texSampler, coords + rayDir * multipliers.x, mipLevel, channel, meshOffset), params);
+			if (quality > 0.25)
+				sh.y = AdjustDisplacementNormalized(StochasticHeightChannel(tex, texSampler, coords + rayDir * multipliers.y, mipLevel, channel, meshOffset), params);
+			if (quality > 0.5)
+				sh.z = AdjustDisplacementNormalized(StochasticHeightChannel(tex, texSampler, coords + rayDir * multipliers.z, mipLevel, channel, meshOffset), params);
+			if (quality > 0.75)
+				sh.w = AdjustDisplacementNormalized(StochasticHeightChannel(tex, texSampler, coords + rayDir * multipliers.w, mipLevel, channel, meshOffset), params);
 		}
+		else
+#		endif
+		{
+			sh.x = AdjustDisplacementNormalized(tex.SampleLevel(texSampler, coords + rayDir * multipliers.x, mipLevel)[channel], params);
+			if (quality > 0.25)
+				sh.y = AdjustDisplacementNormalized(tex.SampleLevel(texSampler, coords + rayDir * multipliers.y, mipLevel)[channel], params);
+			if (quality > 0.5)
+				sh.z = AdjustDisplacementNormalized(tex.SampleLevel(texSampler, coords + rayDir * multipliers.z, mipLevel)[channel], params);
+			if (quality > 0.75)
+				sh.w = AdjustDisplacementNormalized(tex.SampleLevel(texSampler, coords + rayDir * multipliers.w, mipLevel)[channel], params);
+		}
+#	endif
+		shadow = 1.0 - saturate(dot(max(0, sh - sh0), shadowStrength));
 	}
 	return shadow;
 }
