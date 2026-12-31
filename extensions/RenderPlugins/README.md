@@ -43,6 +43,12 @@ The renderer expects a controller publishing the [v4 protocol](effect/QuantumSha
 
 The generated package contains these files, the private program table, ten shader objects and checksums. Binary content, controller builds and user settings are excluded from this source directory. Rendering defaults live in [Options.h](effect/Options.h). The optional SKSE Menu Framework panel saves them to the Rendering section of SKSE/Plugins/QuantumShatterFX.ini.
 
+### Surface breakup
+
+The surface pass projects the local wave and facet texture onto visible geometry. A depth gap on the far side of a supported surface exposes nearby background in small patches. A transient RGBA8 target carries the emission weight, coverage and outward direction to the particle pass. Newly detached dust and flakes take their colour from the intact surface and move in world space. A negative initial diameter marks this population. The size curve uses the absolute value. Existing record dimensions, the glass populations and the vertex interface stay unchanged.
+
+The player guard compares nearby tangent planes with the foot position and tests surface continuity around the ankles. It leaves colour grading active on walkable ground while the displacement and refraction guards stabilise the footing. Depth alone can only approximate the player's outline.
+
 ### Validation
 
 Check CSRenderHost.log for registration, capabilities and a verified frame. QuantumShatterFX.log reports loaded programs, successful scene submissions, geometry matches and a closing scan when observed. A submission is distinct from visual verification. Without matching vertex programs, the optical pass can still operate. Missing geometry support is logged separately. The surface normal comes from neighboring visible depths. Hidden surfaces and out-of-view particle births cannot be recovered from the depth buffer.

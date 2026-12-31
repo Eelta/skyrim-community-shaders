@@ -18,6 +18,7 @@ namespace QuantumShatter
 		float3 worldNormal;
 		float3 baseColor;
 		float3 emission;
+		float3 wave;
 		float roughness;
 		float glossiness;
 		float mask;
@@ -53,6 +54,7 @@ namespace QuantumShatter
 		if (r >= 0.46)
 			return o;
 		float3 wave = QSWave::Read(delta + 0.5, false).xyz;
+		o.wave = wave;
 		if (max(wave.r, wave.b) < 1.0e-6)
 			return o;
 

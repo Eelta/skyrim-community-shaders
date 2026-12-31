@@ -128,6 +128,56 @@ bool NearestVisible(float3 seed, uint id, out float3 contact)
 	return true;
 }
 
+Texture2D<float4> Fracture : register(t8);
+Texture2D<float4> Undamaged : register(t9);
+
+// Select from the exact foreground surface that broke this frame. Probe only on
+// birth. A failed edge birth stays inactive until its next generation.
+Record Shed(Record o, uint id, bool dust, float epoch, float life, float age)
+{
+	int2 p = 0;
+	float4 fragment = 0;
+	[loop] for (uint j = 0u; j < (dust ? 10u : 4u); ++j)
+	{
+		float2 trial = float2(R(id, 65u + 3u * j), R(id, 66u + 3u * j));
+		int2 q = Pixel(trial);
+		float4 sample = Fracture.Load(int3(q, 0));
+		if (sample.r > R(id, 67u + 3u * j)) {
+			fragment = sample;
+			p = q;
+			break;
+		}
+	}
+	if (fragment.r <= 0)
+		return o;
+	float2 uv = (p + 0.5) / ResTime.xy;
+	float3 contact = Reconstruct(uv, Depth.Load(int3(p, 0)));
+	float3 delta = contact + (CamPos.xyz - Center.xyz);
+	if (length(delta) > min(1000.0 * CM, Center.w))
+		return o;
+	float3 field = FieldAt(delta);
+	float2 outward = fragment.ba * 2 - 1;
+	float3 tangent = CamRight.xyz * outward.x - CamUp.xyz * outward.y;
+	float3 toward = Unit(-contact);
+	float3 dir = WaveDir();
+	// Sample the material before its background was exposed. Begin just in
+	// front of the same surface so fine chips cannot be born behind the wall.
+	float3 pigment = Undamaged.Load(int3(p, 0)).rgb / max(Exposure.x, 1e-6);
+	float3 lit = Scene(uv);
+	float3 rgb = lerp(pigment, lit, 1.0 - smoothstep(0.0, 0.18, fragment.g));
+	o.pos = float4(contact + CamPos.xyz + toward * 1.75 + tangent * (0.5 + R(id, 9)), epoch);
+	o.dye = float4(clamp(rgb, 0, 64), age);
+	float speed = 0.5 * CM * (1000 * field.r + field.g);
+	float k = lerp(0.7, 1.8, R(id, 28));
+	float3 launch = tangent * 0.78 + dir * 0.68 + toward * 0.22;
+	launch += toward * max(0.0, 0.12 - dot(launch, toward));
+	o.vel.xyz = Unit(launch) * (k * clamp(speed, 38, 222));
+	// A signed size distinguishes edge debris in the existing three targets.
+	o.vel.w = -CM * (dust ? 2.32 : 1.13 * (15.0 + 35.0 * Lookup(1u, 94u, R(id, 27))));
+	Integrate(o, id, dust, life, age, min(age * life, ParticleParams0.x > 0.5 ? ParticleParams2.z : 0.12));
+	return o;
+}
+
 Record AnchorMain(float4 sv : SV_Position)
 {
 	uint2 at = uint2(sv.xy);
@@ -148,7 +198,11 @@ Record AnchorMain(float4 sv : SV_Position)
 	float density = glass ? GeoParams0.z : ParticleParams0.y;
 	uint local = glass ? (freeGlass ? meshId : meshId - 20u) : (dust ? slot : slot - DUST_LIMIT);
 	float nominal = glass ? (freeGlass ? 10.0 : 2000.0) : (dust ? 50000.0 : 16000.0);
-	if (float(local) >= round(nominal * density) || (glass ? GeoParams0.y : Params1.y) <= 0.0)
+	// Keep the original populations at the default density and use spare
+	// slots for surface births. Respect both the user limit and the allocation.
+	float count = round(nominal * (glass ? density : min(1.50, density * (dust ? 1.35 : 1.18))));
+	bool edgeBirth = !glass && float(local) >= min(round(nominal * density), round(count * (dust ? 0.80 : 0.87)));
+	if (float(local) >= count || (glass ? GeoParams0.y : Params1.y) <= 0.0)
 		return o;
 	// True activation age, independent of the material's continuously
 	// running phase. No pre-warmed burst over the entire view on the first tick.
@@ -176,6 +230,7 @@ Record AnchorMain(float4 sv : SV_Position)
 			return o;
 		}
 	}
+	[branch] if (edgeBirth) return Shed(o, id, dust, epoch, life, age);
 	float3 sphere = Sphere(R(id, 3), R(id, 4)) * pow(R(id, 5), 1.0 / 3.0);
 	float3 root = Center.xyz - float3(0, 0, 87.815 * CM);
 	[branch] if (freeGlass)
@@ -272,12 +327,17 @@ Sprite ParticleVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
 		return o;
 	float fade = smoothstep(40.0, 122.0, z) * (1.0 - BodyMask(pos.xyz - TintWarm.xyz));
 	fade *= 1.0 - smoothstep(0.80, 1.08, length(pos.xyz - Center.xyz) / max(Center.w, 1.0));
-	float size = Velocities.Load(at).w * Lookup(2u, 53u, color.w);
+	float initial = Velocities.Load(at).w;
+	bool edgeBirth = initial < 0;
+	float size = abs(initial) * Lookup(2u, 53u, color.w);
+	if (edgeBirth)
+		fade *= 1.0 - smoothstep(0.59, 0.97, color.w);
 	float diameter = size * ResTime.y / (2.0 * max(CamUp.w, 0.1) * z);
 	if (diameter < 0.24 || fade <= 0.001)
 		return o;
 	bool dust = instance < DUST_LIMIT;
-	float extent = clamp(diameter, 1.0, ResTime.y * (dust ? 0.007 : 0.062));
+	float ceiling = edgeBirth ? (dust ? 0.008 : 0.069) : (dust ? 0.007 : 0.062);
+	float extent = clamp(diameter, 1.0, ResTime.y * ceiling);
 	float2 q = Corner(vertex);
 	float2 p = q * 2.0 - 1.0;
 	float sn, cs;

@@ -84,7 +84,7 @@ namespace qfx
 	{
 		UINT width{}, height{};
 		DXGI_FORMAT format{};
-		Plane lit, mixed;
+		Plane lit, mixed, fracture;
 		void resize(const csrh::Frame& f)
 		{
 			D3D11_TEXTURE2D_DESC d{};
@@ -96,6 +96,7 @@ namespace qfx
 			Screen next{ d.Width, d.Height, s.Format };
 			next.lit.create(f.device, d.Width, d.Height, s.Format);
 			next.mixed.create(f.device, d.Width, d.Height, s.Format);
+			next.fracture.create(f.device, d.Width, d.Height, DXGI_FORMAT_R8G8B8A8_UNORM);
 			*this = std::move(next);
 		}
 	};
@@ -290,9 +291,9 @@ namespace qfx
 		}
 		void clearPass()
 		{
-			ID3D11ShaderResourceView* empty[8]{};
+			ID3D11ShaderResourceView* empty[10]{};
 			ctx->OMSetRenderTargets(0, nullptr, nullptr);
-			ctx->PSSetShaderResources(0, 8, empty);
+			ctx->PSSetShaderResources(0, 10, empty);
 			ctx->VSSetShaderResources(0, 6, empty);
 		}
 		void fullscreen(ID3D11PixelShader* ps)
@@ -304,7 +305,8 @@ namespace qfx
 		void applySurface(const csrh::Frame& f)
 		{
 			viewport(screen.width, screen.height);
-			ctx->OMSetRenderTargets(1, screen.lit.rtv.GetAddressOf(), nullptr);
+			ID3D11RenderTargetView* targets[] = { screen.lit.rtv.Get(), screen.fracture.rtv.Get() };
+			ctx->OMSetRenderTargets(2, targets, nullptr);
 			ID3D11ShaderResourceView* source[] = { f.scene, f.depth };
 			ctx->PSSetShaderResources(0, 2, source);
 			ctx->PSSetShaderResources(21, 1, facets.GetAddressOf());
@@ -321,8 +323,9 @@ namespace qfx
 			viewport(512, 202);
 			ID3D11ShaderResourceView* source[] = { f.depth, reuse ? old[0].srv.Get() : nullptr,
 				reuse ? old[1].srv.Get() : nullptr, reuse ? old[2].srv.Get() : nullptr,
-				wave[front].srv.Get(), curl.Get(), optics.Get(), screen.lit.srv.Get() };
-			ctx->PSSetShaderResources(0, 8, source);
+				wave[front].srv.Get(), curl.Get(), optics.Get(), screen.lit.srv.Get(),
+				screen.fracture.srv.Get(), f.scene };
+			ctx->PSSetShaderResources(0, 10, source);
 			fullscreen(anchor.Get());
 			clearPass();
 			bank ^= 1;
