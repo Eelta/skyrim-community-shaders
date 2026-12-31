@@ -56,12 +56,12 @@ extern "C" __declspec(dllexport) bool SKSEAPI SKSEPlugin_Query(const SKSE::Query
 {
 	info->infoVersion = SKSE::PluginInfo::kVersion;
 	info->name = "QuantumShatterFX";
-	info->version = 710;
+	info->version = 720;
 	return !skse->IsEditor() && skse->RuntimeVersion() == SKSE::RUNTIME_SSE_1_5_97;
 }
 extern "C" __declspec(dllexport) constinit auto SKSEPlugin_Version = []() {
 	SKSE::PluginVersionData data;
-	data.PluginVersion(REL::Version{ 7, 1, 0, 0 });
+	data.PluginVersion(REL::Version{ 7, 2, 0, 0 });
 	data.PluginName("QuantumShatterFX");
 	data.AuthorName("Eelta");
 	data.UsesNoStructs();
@@ -77,7 +77,7 @@ extern "C" __declspec(dllexport) bool SKSEAPI SKSEPlugin_Load(const SKSE::LoadIn
 	try {
 		if (auto log = SKSE::log::log_directory())
 			trace::open(*log, L"QuantumShatterFX.log");
-		trace::message("Quantum Shatter FX 7.1.0, control protocol 4");
+		trace::message("Quantum Shatter FX 7.2.0, control protocol 4");
 		auto* messaging = SKSE::GetMessagingInterface();
 		if (!messaging || !messaging->RegisterListener("SKSE", message))
 			trace::message("disabled: no SKSE messaging");

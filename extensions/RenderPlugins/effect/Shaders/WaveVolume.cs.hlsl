@@ -8,6 +8,8 @@ cbuffer InputClock : register(b0)
 	float4 TimeParams;  // WpoCB first row, z is the continuous wave clock
 	float4 Center, Shape, Magic, PreviousTimeParams;
 };
+// During the geometry pass only the last completed frame's pitch is known.
+cbuffer PreviousFrame : register(b1) { float4 LastFrame[30]; }
 Texture3D<float4> SourceNoise : register(t0);
 Texture2D<float4> TileMap : register(t1);
 Texture3D<float4> Previous : register(t2);
@@ -42,16 +44,24 @@ RWTexture3D<float4> Field : register(u0);
 	// Never saturate G. The source is RTF_RGBA16f. G is a distance in cm,
 	// B is a smooth mask, R is the non-negative travelling light wave.
 	float distanceCm = max(move.x, max(move.y, move.z));
-	// Preserve all three source channels. Only the spare channel used for
-	// Skyrim geometry may cap the speed of individual mesh vertices.
-	// At t=4.000..4.0167 the source can jump over 275 cm in a single tick.
 	float geometry = move.x * Shape.z + (distanceCm - move.x) * Shape.w;
-	[branch] if (Magic.z > 0.5 && Magic.w > 0.0)
+	float4 value = float4(max(ring.x, max(ring.y, ring.z)), distanceCm, max(gate.x, max(gate.y, gate.z)), geometry);
+	[branch] if (Magic.z > 0.5)
 	{
-		float old = Previous.Load(int4(id, 0)).w;
-		float stepCm = Magic.w * max(TimeParams.z - PreviousTimeParams.z, 0.0);
-		geometry = clamp(geometry, old - stepCm, old + stepCm);
+		float4 previous = Previous.Load(int4(id, 0));
+		float dt = max(TimeParams.z - PreviousTimeParams.z, 0.0);
+		// At a steep pitch much of the view crosses the same narrow shell
+		// simultaneously. Filter its energy in the actor-relative volume.
+		// All passes see one field. No colour, depth or camera is reprojected.
+		float steep = smoothstep(0.46, 0.90, -LastFrame[17].z);
+		if (LastFrame[18].w == 0 && steep > 0) {
+			float hold = exp2(-dt / max(0.0001, 0.092 * steep));
+			value = lerp(value, previous, hold);
+		}
+		if (Magic.w > 0.0) {
+			float stepCm = Magic.w * dt;
+			value.w = clamp(value.w, previous.w - stepCm, previous.w + stepCm);
+		}
 	}
-	Field[id] = float4(max(ring.x, max(ring.y, ring.z)), distanceCm,
-		max(gate.x, max(gate.y, gate.z)), geometry);
+	Field[id] = value;
 }

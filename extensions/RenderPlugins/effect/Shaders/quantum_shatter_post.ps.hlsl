@@ -54,10 +54,7 @@ float4 main(float4 sv : SV_POSITION) : SV_Target
 	float3 rt = 0.0;
 	[branch] if (valid && edge > 0.0 && GeoParams0.w > 0.5)
 		rt = FieldAt(delta);
-	float3 normal = Unit(cross(ddx(rel), ddy(rel)));
-	[branch] if (abs(bodyDelta.z + 90) < 34 && dot(bodyDelta.xy, bodyDelta.xy) < 6400)
-		normal = SurfaceNormal(p, rel);
-	float unmasked = 1.0 - SurfaceGuard(uv, bodyDelta, normal);
+	float unmasked = 1.0 - SceneGuard(uv, rel);
 	float nearby = valid ? smoothstep(37.0, 70.0, z) : (sky ? 1.0 : 0.0);
 	float protection = unmasked * nearby;
 	// Keep the walkable patch below the player's feet stationary. It can

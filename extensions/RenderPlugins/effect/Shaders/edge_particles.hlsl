@@ -79,7 +79,7 @@ void Consider(float2 uv, float3 seed, inout float best, inout float2 pivot, inou
 	float sq = dot(d, d);
 	if (sq >= best || z < ParticleParams2.x || z > ParticleParams2.y)
 		return;
-	if (PlayerGuard(uv, (CamPos.xyz - TintWarm.xyz) + rel) > 0.0)
+	if (SceneGuard(uv, rel) > 0.0)
 		return;
 	best = sq;
 	pivot = uv;
@@ -128,7 +128,6 @@ bool NearestVisible(float3 seed, uint id, out float3 contact)
 	return true;
 }
 
-Texture2D<float4> Fracture : register(t8);
 Texture2D<float4> Undamaged : register(t9);
 
 // Select from the exact foreground surface that broke this frame. Probe only on
@@ -236,8 +235,6 @@ Record AnchorMain(float4 sv : SV_Position)
 	[branch] if (freeGlass)
 	{
 		float3 centre = root + sphere * (500.0 * CM);
-		if (BodyMask(centre - TintWarm.xyz) > 0.0)
-			return o;
 		o.pos = float4(centre, epoch);
 		o.vel.w = 1.4;
 		o.dye = float4(1, 1, 1, age);
@@ -325,7 +322,7 @@ Sprite ParticleVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
 	float4 proj = mul(ViewProj, float4(rel, 1));
 	if (proj.w <= 1e-4)
 		return o;
-	float fade = smoothstep(40.0, 122.0, z) * (1.0 - BodyMask(pos.xyz - TintWarm.xyz));
+	float fade = smoothstep(40.0, 122.0, z);
 	fade *= 1.0 - smoothstep(0.80, 1.08, length(pos.xyz - Center.xyz) / max(Center.w, 1.0));
 	float initial = Velocities.Load(at).w;
 	bool edgeBirth = initial < 0;

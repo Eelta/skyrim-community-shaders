@@ -17,7 +17,8 @@ namespace SharedData
 }
 #	include "FacetMaterial.hlsli"
 // Export a single, transient description of the visible breaking surface.
-// RG = emission probability and removed coverage. BA = outward screen direction.
+// Emitting pixels use RG for probability and removed coverage, BA for direction.
+// Protected pixels never emit. R stays zero and B carries the actor coverage.
 // Particle births consume these exact pixels before post processing.
 struct SurfaceOutput
 {
@@ -92,7 +93,7 @@ SurfaceOutput SurfacePS(float4 sv : SV_Position)
 	SurfaceOutput o;
 	o.color = original;
 	o.fracture = 0;
-	if (Exposure.w > 0 || GeoParams0.w < 0.5 || TintWarm.w <= 0 || any(sv.xy >= ResTime.xy))
+	if (Exposure.w > 0 || any(sv.xy >= ResTime.xy))
 		return o;
 	float raw = Depth.Load(int3(p, 0));
 	float2 uv = sv.xy / ResTime.xy;
@@ -100,13 +101,20 @@ SurfaceOutput SurfacePS(float4 sv : SV_Position)
 	float3 delta = rel + (CamPos.xyz - TintWarm.xyz);
 	float z = dot(rel, CamFwd.xyz);
 	float3 normal = SurfaceNormal(p, rel);
-	float keep = (1 - SurfaceGuard(uv, delta, normal)) * smoothstep(37, 70, z);
+	float guard = SurfaceGuard(uv, delta, normal);
+	o.fracture.b = guard;
+	if (GeoParams0.w < 0.5 || TintWarm.w <= 0)
+		return o;
+	float keep = (1 - guard) * smoothstep(37, 70, z);
 	QuantumShatter::SurfaceResult face = QuantumShatter::EvaluateSurface(CamPos.xyz + rel, normal, original.rgb, 1, 0, 1, 0, 0);
 	if (raw <= 0 || raw >= .999999 || keep <= 0 || face.mask <= 0)
 		return o;
-	Fracture part;
-	BreakSurface(part, p, rel, normal, z, face.wave, keep * face.mask);
-	o.fracture = part.data;
+	Fracture part = (Fracture)0;
+	[branch] if (guard <= 0)
+	{
+		BreakSurface(part, p, rel, normal, z, face.wave, keep * face.mask);
+		o.fracture = part.data;
+	}
 	float3 lit = original.rgb + face.emission * (keep * Exposure.x);
 	o.color.rgb = clamp(lerp(lit, part.background, o.fracture.g), 0, 64512);
 	return o;

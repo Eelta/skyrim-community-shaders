@@ -47,7 +47,9 @@ The generated package contains these files, the private program table, ten shade
 
 The surface pass projects the local wave and facet texture onto visible geometry. A depth gap on the far side of a supported surface exposes nearby background in small patches. A transient RGBA8 target carries the emission weight, coverage and outward direction to the particle pass. Newly detached dust and flakes take their colour from the intact surface and move in world space. A negative initial diameter marks this population. The size curve uses the absolute value. Existing record dimensions, the glass populations and the vertex interface stay unchanged.
 
-The player guard compares nearby tangent planes with the foot position and tests surface continuity around the ankles. It leaves colour grading active on walkable ground while the displacement and refraction guards stabilise the footing. Depth alone can only approximate the player's outline.
+The surface pass orients the depth normal toward the eye and checks local height and tangent continuity around the feet. A surface needs evidence of an actual silhouette to interrupt colour or facets on the ground. The blue component of a non-emitting fracture texel carries silhouette coverage. Glass, debris and the final grade all read the same value. The displacement and refraction guards still stabilise the footing. Depth alone can only approximate the player's outline at occluding edges.
+
+The camera basis comes from the current perspective matrix and its paired inverse. For steep views the wave volume uses an exponential response, with a maximum half-life of 92 ms. A valid previous frame supplies the pitch. Teleports, discontinuities and new casts clear the history. Ordinary viewing angles keep the original response. Occasional non-blocking reads of the packed constants report accepted steep views and invalid camera samples in QuantumShatterFX.log.
 
 ### Validation
 

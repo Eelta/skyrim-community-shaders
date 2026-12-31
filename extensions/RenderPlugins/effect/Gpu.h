@@ -138,6 +138,38 @@ namespace qfx
 		Screen screen;
 		std::vector<VS> replacements;
 		UINT front{}, bank{};
+		// Only sample constants, never the image. The map is non-blocking,
+		// runs several frames after the copy and is optional on busy devices.
+		Buffer sample;
+		unsigned ticks = 0, inspected = 0, invalid = 0, overhead = 0;
+		void reportFrame()
+		{
+			if (!sample || ++ticks % 7 != 0)
+				return;
+			if (ticks > 7) {
+				D3D11_MAPPED_SUBRESOURCE data{};
+				auto hr = ctx->Map(sample.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &data);
+				if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
+					return;
+				if (FAILED(hr)) {
+					sample.Reset();
+					return;
+				}
+				Post values{};
+				std::memcpy(&values, data.pData, sizeof(values));
+				ctx->Unmap(sample.Get(), 0);
+				++inspected;
+				bool rejected = values.exposure.w > 0;
+				bool pitched = !rejected && values.forward.z < -0.8f;
+				if (rejected)
+					++invalid;
+				if (pitched)
+					++overhead;
+				if (inspected == 1 || (rejected && invalid == 1) || (pitched && overhead == 1) || inspected % 180 == 0)
+					trace::message("camera samples: total=%u steep=%u rejected=%u forwardZ=%.3f", inspected, overhead, invalid, values.forward.z);
+			}
+			ctx->CopyResource(sample.Get(), frame.Get());
+		}
 		void allocate(Buffer& buffer, UINT n, const void* data = nullptr)
 		{
 			D3D11_BUFFER_DESC desc{};
@@ -180,6 +212,11 @@ namespace qfx
 			allocate(material, sizeof(Material));
 			allocate(frame, sizeof(Post));
 			allocate(basis, sizeof(Post));
+			D3D11_BUFFER_DESC staging{};
+			staging.ByteWidth = sizeof(Post);
+			staging.Usage = D3D11_USAGE_STAGING;
+			staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			device->CreateBuffer(&staging, nullptr, &sample);
 			D3D11_BUFFER_DESC p{};
 			p.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
 			p.ByteWidth = sizeof(Post);
@@ -255,6 +292,7 @@ namespace qfx
 			front ^= 1;
 			ctx->CSSetShader(field.Get(), nullptr, 0);
 			ctx->CSSetConstantBuffers(0, 1, wpo.GetAddressOf());
+			ctx->CSSetConstantBuffers(1, 1, frame.GetAddressOf());
 			ctx->CSSetSamplers(0, 1, wrap.GetAddressOf());
 			ctx->CSSetShaderResources(0, 3, src);
 			ctx->CSSetUnorderedAccessViews(0, 1, wave[front].uav.GetAddressOf(), nullptr);
@@ -334,6 +372,7 @@ namespace qfx
 		{
 			ID3D11ShaderResourceView* src[] = { scene, depth, flake.Get(), optics.Get(), wave[front].srv.Get(), curl.Get() };
 			ctx->PSSetShaderResources(0, 6, src);
+			ctx->PSSetShaderResources(8, 1, screen.fracture.srv.GetAddressOf());
 		}
 		void instances(const csrh::Frame& f, bool glass, bool sprites)
 		{
@@ -366,6 +405,7 @@ namespace qfx
 			p.time.x = float(screen.width);
 			p.time.y = float(screen.height);
 			parameters(f, p, m);
+			reportFrame();
 			applySurface(f);
 			const bool glass = p.geo0.y > 0 && p.geo0.z > 0;
 			const bool dust = p.p1.y > 0 && p.particles.y > 0;

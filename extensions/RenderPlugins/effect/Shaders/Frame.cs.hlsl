@@ -8,24 +8,35 @@ RWStructuredBuffer<float4> Packed : register(u0);
 	[unroll] for (uint k = 0; k < 30; ++k) Packed[k] = Basis[k];
 	float2 size = Basis[5].xy;
 	float2 dr = Engine[43].xy;
-	float3 right = float3(Engine[28].x, Engine[29].x, Engine[30].x);
-	float3 up = float3(Engine[28].y, Engine[29].y, Engine[30].y);
-	float3 forward = float3(Engine[28].z, Engine[29].z, Engine[30].z);
+	// Use the perspective matrix and its paired inverse from this exact view.
+	// Rebuilding a camera from forward x world-up is singular when looking
+	// straight down. A second, separately updated inverse-view basis can also
+	// disagree for one frame. The clip W row and inverse XY columns remain
+	// well-defined at the pole and include the camera's own handedness.
+	float3 right = float3(Engine[32].x, Engine[33].x, Engine[34].x);
+	float3 up = float3(Engine[32].y, Engine[33].y, Engine[34].y);
+	float3 forward = Engine[11].xyz;
 	float3 lens = float3(dot(right, right), dot(up, up), dot(forward, forward));
 	float exposure = Common[42].x;
-	float fy = abs(Engine[21].y);
+	if (!(exposure > 1e-6 && exposure < 1e6) && Common[42].y > 1e-6 && Common[42].y < 1e6)
+		exposure = rcp(Common[42].y);
 	bool valid = all(dr > 0.0) && all(dr <= 1.001) && all(round(size * dr) >= 8.0) &&
-	             all(lens > 0.96) && all(lens < 1.04) && fy > 0.01 && fy < 100 && all(abs(Engine[40].xyz) < 1e8) &&
-	             asuint(Common[36].y) == 0 && exposure > 1e-6 && exposure < 1e6;
+	             all(lens.xy > 0.00001) && all(lens.xy < 10000.0) && lens.z > 0.90 && lens.z < 1.10 &&
+	             all(abs(Engine[40].xyz) < 1e8) && asuint(Common[36].y) == 0 && exposure > 1e-6 && exposure < 1e6;
 	[unroll] for (uint i = 0; i < 4; ++i)
 	{
 		valid = valid && all(abs(Engine[32 + i]) < 1e8) && all(abs(Engine[8 + i]) < 1e8);
 		Packed[i] = Engine[32 + i];
 		Packed[21 + i] = Engine[8 + i];
 	}
-	// Disallow a zero matrix or a non-perspective view (map, UI, transition).
-	valid = valid && dot(Engine[11].xyz, forward) > 0.9 && dot(Engine[11].xyz, forward) < 1.1 &&
+	// Reject singular, orthographic or unrelated projection pairs.
+	valid = valid && abs(dot(Engine[8].xyz, right) - 1) < 0.04 && abs(dot(Engine[9].xyz, up) - 1) < 0.04 &&
 	        dot(abs(Engine[35]), 1.0.xxxx) > 0.0000001;
+	float fy = rsqrt(max(lens.y, 0.00001));
+	right *= rsqrt(max(lens.x, 0.00001));
+	up *= fy;
+	forward *= rsqrt(max(lens.z, 0.00001));
+	valid = valid && abs(dot(right, up)) < 0.04 && abs(dot(forward, right)) < 0.04 && abs(dot(forward, up)) < 0.04;
 	if (!valid) {
 		Packed[5] = float4(size, 0, 0);
 		Packed[18] = float4(1, 1, 1, 1);
